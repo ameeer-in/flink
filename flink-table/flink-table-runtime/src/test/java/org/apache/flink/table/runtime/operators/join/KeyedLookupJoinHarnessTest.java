@@ -45,6 +45,8 @@ import org.apache.flink.table.utils.HandwrittenSelectorUtil;
 import org.apache.flink.util.Collector;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -73,6 +75,33 @@ class KeyedLookupJoinHarnessTest {
                         DataTypes.INT().getLogicalType(),
                         DataTypes.STRING().getLogicalType()
                     });
+
+    @ParameterizedTest
+    @CsvSource({"true, true", "true, false", "false, true", "false, false"})
+    void testDeleteWithReusedLookupProjection(
+            boolean lookupKeyContainsPrimaryKey, boolean objectReuse) throws Exception {
+        try (final OneInputStreamOperatorTestHarness<RowData, RowData> harness =
+                createHarness(
+                        JoinType.INNER_JOIN,
+                        FilterOnTable.WITH_REUSING_PROJECTION,
+                        lookupKeyContainsPrimaryKey)) {
+            if (objectReuse) {
+                harness.getExecutionConfig().enableObjectReuse();
+            }
+            harness.open();
+            harness.processElement(insertRecord(1, "a"));
+            harness.processElement(insertRecord(4, "d"));
+            harness.processElement(deleteRecord(1, "a"));
+
+            assertor.assertOutputEquals(
+                    "A delete must retract the lookup row originally joined to its key.",
+                    List.of(
+                            insertRecord(1, "a", 1, "Julian"),
+                            insertRecord(4, "d", 4, "Fabian"),
+                            deleteRecord(1, "a", 1, "Julian")),
+                    harness.getOutput());
+        }
+    }
 
     @Test
     void testTemporalInnerJoin() throws Exception {
@@ -487,7 +516,9 @@ class KeyedLookupJoinHarnessTest {
                     new LookupJoinWithCalcRunner(
                             new GeneratedFunctionWrapper<>(fetcher),
                             new GeneratedFunctionWrapper<>(
-                                    new LookupJoinHarnessTest.CalculateOnTemporalTable()),
+                                    filterOnTable == FilterOnTable.WITH_REUSING_PROJECTION
+                                            ? new ReusingProjection()
+                                            : new LookupJoinHarnessTest.CalculateOnTemporalTable()),
                             new GeneratedCollectorWrapper<>(
                                     new LookupJoinHarnessTest.TestingFetcherCollector()),
                             new GeneratedFunctionWrapper<>(
@@ -523,7 +554,26 @@ class KeyedLookupJoinHarnessTest {
     /** Whether there is a filter on temporal table. */
     private enum FilterOnTable {
         WITH_FILTER,
+        WITH_REUSING_PROJECTION,
         WITHOUT_FILTER
+    }
+
+    /** Mimics a generated lookup calc that writes every result into the same row. */
+    public static final class ReusingProjection extends RichFlatMapFunction<RowData, RowData> {
+        private static final long serialVersionUID = 1L;
+        private transient GenericRowData result;
+
+        @Override
+        public void open(OpenContext openContext) {
+            result = new GenericRowData(2);
+        }
+
+        @Override
+        public void flatMap(RowData value, Collector<RowData> out) {
+            result.setField(0, value.getInt(0));
+            result.setField(1, value.getString(1));
+            out.collect(result);
+        }
     }
 
     // ---------------------------------------------------------------------------------

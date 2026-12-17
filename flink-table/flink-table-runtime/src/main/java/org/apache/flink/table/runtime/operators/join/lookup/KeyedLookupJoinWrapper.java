@@ -234,7 +234,8 @@ public class KeyedLookupJoinWrapper extends KeyedProcessFunction<RowData, RowDat
             if (null == record) {
                 updateState(emptyRow);
             } else {
-                updateState(record);
+                // A lookup calc can reuse its output row across keys and within a single lookup.
+                updateState(serializer.copy(record));
             }
         }
     }
